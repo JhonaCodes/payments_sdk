@@ -30,7 +30,10 @@ fn units_above_the_included_ones_are_charged_at_the_unit_price() {
 
 #[test]
 fn without_a_unit_price_the_base_amount_is_charged() {
-    assert_eq!(period_amount(&cop(5_900_000), None, 0, 999), Some(cop(5_900_000)));
+    assert_eq!(
+        period_amount(&cop(5_900_000), None, 0, 999),
+        Some(cop(5_900_000))
+    );
 }
 
 #[test]

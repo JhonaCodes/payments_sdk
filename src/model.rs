@@ -41,6 +41,10 @@ pub struct CreateIntent {
     /// requires `provider`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_plan: Option<String>,
+    /// Units of `provider_plan` (1 to 100; a family with three children:
+    /// 3). Only with `provider_plan`; `None`: one unit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quantity: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,7 +53,7 @@ pub struct CreateIntent {
     pub concept: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
-    /// Must start with the merchant's `return_url_prefix`.
+    /// Must start with one of the merchant's `return_url_prefixes`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_url: Option<String>,
 }
@@ -74,6 +78,9 @@ pub struct Intent {
     /// For a `provider_plan` charge, the provider's subscription (`sub_…`).
     #[serde(default)]
     pub provider_transaction_id: Option<String>,
+    /// The units of the plan the charge asked for (`None`: none asked).
+    #[serde(default)]
+    pub quantity: Option<u32>,
     #[serde(default)]
     pub expires_at: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -270,6 +277,10 @@ pub struct ProviderSubscription {
     /// The price of the base item (not the metered one).
     #[serde(default)]
     pub price_ref: Option<String>,
+    /// Units of the base item (the plan) the provider bills; `None` when it
+    /// gives none.
+    #[serde(default)]
+    pub quantity: Option<u32>,
     /// The metered item added with [`crate::ProviderSubscriptions::add_item`].
     #[serde(default)]
     pub metered_item_id: Option<String>,
@@ -367,6 +378,22 @@ pub struct ProviderPrice {
     pub active: bool,
     #[serde(default)]
     pub metadata: Value,
+    /// A graduated price's tiers, in order (the first one is the first unit:
+    /// for a family, the first child; the next one, each sibling). Empty for
+    /// a price with one amount per unit, whose `unit_amount_minor` is set.
+    #[serde(default)]
+    pub tiers: Vec<PriceTier>,
+}
+
+/// One tier of a graduated price: each unit past the previous tier and up to
+/// `up_to` (inclusive; `None`: every unit after it) costs
+/// `unit_amount_minor`, in the price's currency's minor unit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PriceTier {
+    #[serde(default)]
+    pub up_to: Option<u64>,
+    #[serde(default)]
+    pub unit_amount_minor: Option<i64>,
 }
 
 /// Where the customer manages the subscription at the provider. The URL

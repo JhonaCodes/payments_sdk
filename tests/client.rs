@@ -11,8 +11,8 @@ use payments_sdk::client::{
     PaymentsClient, PaymentsConfig, PaymentsGateway, ProviderSubscriptions,
 };
 use payments_sdk::model::{
-    AdoptProviderSubscription, CreateIntent, CreateSubscription, IntentStatus, Proration, ProviderSubscriptionStatus,
-    UsageEvent,
+    AdoptProviderSubscription, CreateIntent, CreateSubscription, IntentStatus, PriceTier,
+    Proration, ProviderSubscriptionStatus, UsageEvent,
 };
 use payments_sdk::signature::{build_message, verify, within_window};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -612,4 +612,111 @@ async fn a_subscription_is_opened_with_its_units_only_when_given() {
         Err(error) => panic!("{error}"),
     };
     assert!(without.get("units").is_none(), "absent units are not sent");
+}
+
+#[tokio::test]
+async fn a_plan_charge_sends_its_quantity_only_when_given() {
+    let (base, server) = serve_once(
+        201,
+        r#"{"data":{"intent_id":"a2af5b58-9353-4b4c-bf8e-8be1cf1592e4","status":"checkout_ready","amount":{"minor":2000,"currency":"USD"},"quantity":3,"checkout_url":"https://checkout.stripe.com/x","provider":"stripe"},"status":"success"}"#,
+    )
+    .await;
+    let intent = client(&base)
+        .create_intent(&CreateIntent {
+            external_order_id: "family-1".into(),
+            external_product_ref: "familia_mensual".into(),
+            external_user_ref: "parent-1".into(),
+            provider: Some("stripe".into()),
+            provider_plan: Some("price_family".into()),
+            quantity: Some(3),
+            ..CreateIntent::default()
+        })
+        .await;
+    let seen = seen(server).await;
+    assert!(seen.is_signed());
+    assert_eq!(body_of(&seen)["quantity"], 3);
+    match intent {
+        Ok(intent) => assert_eq!(intent.quantity, Some(3)),
+        Err(error) => panic!("{error}"),
+    }
+
+    let without = serde_json::to_value(CreateIntent {
+        provider_plan: Some("price_family".into()),
+        ..CreateIntent::default()
+    });
+    match without {
+        Ok(body) => assert!(
+            body.get("quantity").is_none(),
+            "an absent quantity was sent"
+        ),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[tokio::test]
+async fn the_quantity_of_a_provider_subscription_is_posted_signed() {
+    let with_quantity = mirror("active").replace(
+        r#""price_ref":"price_basic","#,
+        r#""price_ref":"price_basic","quantity":4,"#,
+    );
+    let (base, server) = serve_once(200, answer(with_quantity)).await;
+    let read = client(&base)
+        .set_provider_subscription_quantity(mirror_id(), 4)
+        .await;
+    let seen = seen(server).await;
+    assert_eq!(seen.method, "POST");
+    assert_eq!(
+        seen.path,
+        format!("/v1/provider-subscriptions/{MIRROR_ID}/quantity")
+    );
+    assert!(seen.is_signed());
+    assert_eq!(body_of(&seen), serde_json::json!({ "quantity": 4 }));
+    match read {
+        Ok(mirror) => assert_eq!(mirror.quantity, Some(4)),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[tokio::test]
+async fn an_ended_subscription_refuses_a_quantity_with_a_409() {
+    let (base, server) = serve_once(
+        409,
+        r#"{"status":"error","code":409,"error_code":"CONFLICT","message":"Conflict","details":"The subscription has ended: its quantity cannot change"}"#,
+    )
+    .await;
+    let read = client(&base)
+        .set_provider_subscription_quantity(mirror_id(), 2)
+        .await;
+    let _ = seen(server).await;
+    assert!(read.is_err(), "{read:?}");
+}
+
+#[tokio::test]
+async fn a_graduated_price_lists_its_tiers() {
+    let (base, server) = serve_once(
+        200,
+        answer(r#"[{"price_ref":"price_family","product_ref":"prod_family","unit_amount_minor":null,"currency":"USD","interval":"month","interval_count":1,"usage_type":"licensed","active":true,"metadata":{"plan_slug":"familia_mensual"},"tiers":[{"up_to":1,"unit_amount_minor":1000},{"up_to":null,"unit_amount_minor":500}]},{"price_ref":"price_basic","product_ref":"prod_1","unit_amount_minor":1299,"currency":"USD","interval":"month","interval_count":1,"usage_type":"licensed","active":true,"metadata":{}}]"#.to_owned()),
+    )
+    .await;
+    let prices = client(&base).provider_prices().await;
+    let _ = seen(server).await;
+    match prices {
+        Ok(prices) => {
+            assert_eq!(
+                prices[0].tiers,
+                vec![
+                    PriceTier {
+                        up_to: Some(1),
+                        unit_amount_minor: Some(1_000)
+                    },
+                    PriceTier {
+                        up_to: None,
+                        unit_amount_minor: Some(500)
+                    },
+                ]
+            );
+            assert!(prices[1].tiers.is_empty(), "a per-unit price got tiers");
+        }
+        Err(error) => panic!("{error}"),
+    }
 }
