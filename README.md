@@ -9,7 +9,7 @@ Client of the Payments router for a product's Rust backend:
 The router decides nothing about your product. It only sends the customer to the provider's checkout (Stripe, ePayco) and tells you what happened. The full contract is the router's `llms.txt` (`https://<router>/llms.txt`).
 
 ```toml
-payments_sdk = { git = "https://github.com/JhonaCodes/payments_sdk", tag = "v0.4.0" }
+payments_sdk = { git = "https://github.com/JhonaCodes/payments_sdk", tag = "v0.5.0" }
 ```
 
 ## Integrate a product in five steps
@@ -17,7 +17,7 @@ payments_sdk = { git = "https://github.com/JhonaCodes/payments_sdk", tag = "v0.4
 1. **Merchant.** In the router's panel, create your merchant with:
    - `slug`;
    - `notify_url` (your notice route, below);
-   - `return_url_prefix`;
+   - `return_url_prefixes` (one per site the customer may come back to, router 0.11+);
    - an `hmac_secret` of at least 16 characters.
 
    Connect its provider accounts and payment methods there.
@@ -126,13 +126,38 @@ A charge with `provider_plan` opens a subscription the provider bills with the m
 | `cancel_provider_subscription(id, at_period_end)` | `POST …/{id}/cancel` | ends it now or at the period end |
 | `resume_provider_subscription(id)` | `POST …/{id}/resume` | undoes a scheduled end |
 | `change_provider_price(id, price_ref, proration)` | `POST …/{id}/change-price` | moves the base item to another price |
+| `set_provider_subscription_quantity(id, quantity)` | `POST …/{id}/quantity` | sets the units of the base item (1 to 100), no proration: from the next period; the same quantity never reaches the provider |
 | `provider_portal(id, return_url)` | `POST …/{id}/portal` | a page where the customer manages it (the URL signs them in: never store or log it) |
 | `add_item(id, price_ref)` | `POST …/{id}/items` | adds a metered item (idempotent by price) |
 | `report_usage(id, events)` | `POST …/{id}/usage` | bills metered usage; `identifier` makes a repeat count once |
-| `provider_prices()` | `GET /v1/provider-catalog/prices` | the merchant's prices at the provider |
+| `provider_prices()` | `GET /v1/provider-catalog/prices` | the merchant's prices at the provider, with the `tiers` of each graduated price |
 | `adopt_provider_subscription(request)` | `POST /v1/provider-subscriptions/adopt` | — (mirrors a subscription opened before the router; below) |
 
 Every change comes back as a `provider_subscription` notice as well, so a product can act on the notice alone.
+
+### Several units of a plan (router 0.11+)
+
+A family pays one subscription for all its children: open it with `quantity` and change it as children join or leave.
+
+```rust
+let intent = client.create_intent(&CreateIntent {
+    external_order_id: format!("family-{parent_id}-{period}"),
+    external_product_ref: "familia_mensual".into(),
+    external_user_ref: parent_id.to_string(),
+    provider: Some("stripe".into()),
+    provider_plan: Some(price_ref.clone()),
+    quantity: Some(children),            // 1 to 100; None = one unit
+    return_url: Some("https://familiar.aulamas.com/billing".into()),
+    ..CreateIntent::default()
+}).await?;
+
+// Later, a sibling joins: applies from the next period, no proration.
+let mirror = client.set_provider_subscription_quantity(mirror_id, children + 1).await?;
+```
+
+- The intent's `amount` is what the provider bills for that many units: the plan's amount times `quantity`, or, on a **graduated** price, each unit at its tier's price (tier 1 = the first child, the next tier = each sibling).
+- `ProviderPrice::tiers` lists a graduated price's tiers (`up_to`, `unit_amount_minor`); it is empty for a price with one amount per unit.
+- `ProviderSubscription::quantity` and `Intent::quantity` carry the units.
 
 ### Adopt a subscription opened before the router
 

@@ -278,6 +278,15 @@ pub trait ProviderSubscriptions: Send + Sync {
         price_ref: &str,
         proration: Proration,
     ) -> Result<ProviderSubscription, PaymentsError>;
+    /// Sets how many units of the plan the base item bills (1 to 100),
+    /// without proration: the provider bills it from the next period. The
+    /// quantity it already has changes nothing and never reaches the
+    /// provider, so a retry is safe. `409` (a rejection) when it ended.
+    async fn set_provider_subscription_quantity(
+        &self,
+        id: Uuid,
+        quantity: u32,
+    ) -> Result<ProviderSubscription, PaymentsError>;
     /// A provider page where the customer manages it; back to `return_url`.
     async fn provider_portal(
         &self,
@@ -336,6 +345,11 @@ struct CancelBody {
 struct ChangePriceBody<'a> {
     price_ref: &'a str,
     proration: Proration,
+}
+
+#[derive(Serialize)]
+struct QuantityBody {
+    quantity: u32,
 }
 
 #[derive(Serialize)]
@@ -412,6 +426,19 @@ impl ProviderSubscriptions for PaymentsClient {
                 price_ref,
                 proration,
             }),
+        )
+        .await
+    }
+
+    async fn set_provider_subscription_quantity(
+        &self,
+        id: Uuid,
+        quantity: u32,
+    ) -> Result<ProviderSubscription, PaymentsError> {
+        self.call(
+            Method::POST,
+            &mirror_path(id, Some("quantity")),
+            Some(&QuantityBody { quantity }),
         )
         .await
     }

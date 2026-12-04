@@ -18,7 +18,7 @@ pub use client::{PaymentsClient, PaymentsConfig, PaymentsGateway, ProviderSubscr
 pub use error::PaymentsError;
 pub use model::{
     AddedItem, AdoptProviderSubscription, CreateIntent, CreateSubscription, Intent, IntentStatus,
-    Money, Plan, PortalSession, Proration, ProviderPrice, ProviderSubscription,
+    Money, Plan, PortalSession, PriceTier, Proration, ProviderPrice, ProviderSubscription,
     ProviderSubscriptionStatus, Subscription, SubscriptionStatus, UsageEvent, UsageFailure,
     UsageReport, period_amount,
 };
