@@ -15,9 +15,9 @@ use uuid::Uuid;
 
 use crate::error::PaymentsError;
 use crate::model::{
-    AddedItem, AdoptProviderSubscription, CreateIntent, CreateSubscription, Intent, Plan,
-    PortalSession, Proration, ProviderPrice, ProviderSubscription, Subscription, UsageEvent,
-    UsageReport,
+    AddedItem, AdoptProviderSubscription, CreateIntent, CreateSubscription, ExtraUnitCharge,
+    Intent, Plan, PortalSession, Proration, ProviderPrice, ProviderSubscription, Subscription,
+    UsageEvent, UsageReport,
 };
 use crate::notice::{MERCHANT_HEADER, NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER};
 use crate::signature::{build_message, sign};
@@ -91,6 +91,43 @@ pub trait PaymentsGateway: Send + Sync {
         subscription_id: Uuid,
         external_plan_ref: &str,
     ) -> Result<Subscription, PaymentsError>;
+    /// Schedules the move of a router subscription to another active plan
+    /// for its next charge (`POST /v1/subscriptions/{id}/plan` with
+    /// `"at": "period_end"`): it keeps its plan, price and billing day until
+    /// then, nothing is charged or prorated now, and the answer shows the
+    /// change in `upcoming_plan_ref` / `upcoming_from`. Its current plan
+    /// withdraws a scheduled change; another plan replaces it. Same errors
+    /// as [`PaymentsGateway::change_subscription_plan`].
+    async fn schedule_subscription_plan(
+        &self,
+        subscription_id: Uuid,
+        external_plan_ref: &str,
+    ) -> Result<Subscription, PaymentsError>;
+    /// Cancels a router subscription because its customer asked the
+    /// merchant to (`POST /v1/subscriptions/{id}/cancel` with
+    /// `"on_behalf_of": "customer"`): `cancel_reason` is
+    /// `customer_request` and, unlike a cancellation from the customer's
+    /// manage link, it can be resumed while the paid period lasts.
+    /// `immediate` as in [`PaymentsGateway::cancel_subscription`].
+    async fn cancel_subscription_for_customer(
+        &self,
+        subscription_id: Uuid,
+        immediate: bool,
+    ) -> Result<Subscription, PaymentsError>;
+    /// Charges now, once, `units` more units at the subscription's unit
+    /// price with its card (`POST /v1/subscriptions/{id}/extra-unit-charge`),
+    /// without touching its period nor its units (raise them, from the next
+    /// charge, with [`PaymentsGateway::update_subscription_units`]). The same
+    /// `idempotency_key` answers the first charge's outcome and never
+    /// charges again. `409 extra_charge_refused` when it is not active, is
+    /// in its free trial or has no card; `503 charge_not_attempted` when the
+    /// provider could not be reached (nothing charged: send it again).
+    async fn charge_extra_units(
+        &self,
+        subscription_id: Uuid,
+        units: u32,
+        idempotency_key: &str,
+    ) -> Result<ExtraUnitCharge, PaymentsError>;
     /// Resumes a cancelled router subscription whose paid period has not
     /// ended and that keeps its card (`POST /v1/subscriptions/{id}/resume`):
     /// it is active again and the next charge is at `current_period_end`.
@@ -268,6 +305,55 @@ impl PaymentsGateway for PaymentsClient {
         .await
     }
 
+    async fn schedule_subscription_plan(
+        &self,
+        subscription_id: Uuid,
+        external_plan_ref: &str,
+    ) -> Result<Subscription, PaymentsError> {
+        self.call(
+            Method::POST,
+            &format!("/v1/subscriptions/{subscription_id}/plan"),
+            Some(&ScheduledPlanBody {
+                external_plan_ref,
+                at: PERIOD_END,
+            }),
+        )
+        .await
+    }
+
+    async fn cancel_subscription_for_customer(
+        &self,
+        subscription_id: Uuid,
+        immediate: bool,
+    ) -> Result<Subscription, PaymentsError> {
+        self.call(
+            Method::POST,
+            &format!("/v1/subscriptions/{subscription_id}/cancel"),
+            Some(&CustomerCancelBody {
+                immediate,
+                on_behalf_of: CUSTOMER,
+            }),
+        )
+        .await
+    }
+
+    async fn charge_extra_units(
+        &self,
+        subscription_id: Uuid,
+        units: u32,
+        idempotency_key: &str,
+    ) -> Result<ExtraUnitCharge, PaymentsError> {
+        self.call(
+            Method::POST,
+            &format!("/v1/subscriptions/{subscription_id}/extra-unit-charge"),
+            Some(&ExtraUnitsBody {
+                units,
+                idempotency_key,
+            }),
+        )
+        .await
+    }
+
     async fn resume_subscription(
         &self,
         subscription_id: Uuid,
@@ -325,6 +411,34 @@ struct PlanBody<'a> {
     external_plan_ref: &'a str,
 }
 
+/// `at` of a plan change scheduled for the end of the paid period.
+const PERIOD_END: &str = "period_end";
+/// `on_behalf_of` of a cancellation the customer asked for.
+const CUSTOMER: &str = "customer";
+
+#[derive(Serialize)]
+struct ScheduledPlanBody<'a> {
+    external_plan_ref: &'a str,
+    at: &'static str,
+}
+
+#[derive(Serialize)]
+struct CustomerCancelBody {
+    immediate: bool,
+    on_behalf_of: &'static str,
+}
+
+#[derive(Serialize)]
+struct ExtraUnitsBody<'a> {
+    units: u32,
+    idempotency_key: &'a str,
+}
+
+#[derive(Serialize)]
+struct PriceBody<'a> {
+    price_ref: &'a str,
+}
+
 /// `{"items": [...]}` of the router's listing of one customer.
 #[derive(serde::Deserialize)]
 struct SubscriptionItems {
@@ -363,6 +477,31 @@ pub trait ProviderSubscriptions: Send + Sync {
         price_ref: &str,
         proration: Proration,
     ) -> Result<ProviderSubscription, PaymentsError>;
+    /// Moves the base item to `price_ref` at the end of the paid period
+    /// (`POST /v1/provider-subscriptions/{id}/schedule-price`): another
+    /// interval or another plan, nothing charged now and nothing prorated
+    /// (a provider schedule). The answer shows it in `upcoming_price_ref` /
+    /// `upcoming_from`. The price it bills now withdraws a scheduled change.
+    /// `409` when it ended or ends with its period.
+    async fn schedule_provider_price(
+        &self,
+        id: Uuid,
+        price_ref: &str,
+    ) -> Result<ProviderSubscription, PaymentsError>;
+    /// Charges now, once, the price of `units` more units of the plan with
+    /// the subscription's card (an invoice of one line at the provider;
+    /// `POST /v1/provider-subscriptions/{id}/extra-unit-charge`), without
+    /// touching its period, its quantity nor its next invoice. Ask it before
+    /// raising the quantity (a graduated plan's next unit is priced at the
+    /// current quantity). The same `idempotency_key` never charges twice.
+    /// `409 extra_charge_refused` when it is not active (a trial included)
+    /// or ends with its period.
+    async fn charge_provider_extra_units(
+        &self,
+        id: Uuid,
+        units: u32,
+        idempotency_key: &str,
+    ) -> Result<ExtraUnitCharge, PaymentsError>;
     /// Sets how many units of the plan the base item bills (1 to 100),
     /// without proration: the provider bills it from the next period. The
     /// quantity it already has changes nothing and never reaches the
@@ -510,6 +649,36 @@ impl ProviderSubscriptions for PaymentsClient {
             Some(&ChangePriceBody {
                 price_ref,
                 proration,
+            }),
+        )
+        .await
+    }
+
+    async fn schedule_provider_price(
+        &self,
+        id: Uuid,
+        price_ref: &str,
+    ) -> Result<ProviderSubscription, PaymentsError> {
+        self.call(
+            Method::POST,
+            &mirror_path(id, Some("schedule-price")),
+            Some(&PriceBody { price_ref }),
+        )
+        .await
+    }
+
+    async fn charge_provider_extra_units(
+        &self,
+        id: Uuid,
+        units: u32,
+        idempotency_key: &str,
+    ) -> Result<ExtraUnitCharge, PaymentsError> {
+        self.call(
+            Method::POST,
+            &mirror_path(id, Some("extra-unit-charge")),
+            Some(&ExtraUnitsBody {
+                units,
+                idempotency_key,
             }),
         )
         .await

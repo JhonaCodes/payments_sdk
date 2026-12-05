@@ -11,8 +11,8 @@ use payments_sdk::client::{
     PaymentsClient, PaymentsConfig, PaymentsGateway, ProviderSubscriptions,
 };
 use payments_sdk::model::{
-    AdoptProviderSubscription, CreateIntent, CreateSubscription, IntentStatus, PriceTier,
-    Proration, ProviderSubscriptionStatus, UsageEvent,
+    AdoptProviderSubscription, CreateIntent, CreateSubscription, ExtraChargeStatus, IntentStatus,
+    PriceTier, Proration, ProviderSubscriptionStatus, UsageEvent,
 };
 use payments_sdk::signature::{build_message, verify, within_window};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -829,4 +829,213 @@ async fn the_subscriptions_of_a_customer_are_asked_with_the_ref_in_the_signed_pa
         }
         Err(error) => panic!("{error}"),
     }
+}
+
+/// A router subscription with a plan change scheduled for its next charge.
+fn scheduled_router_subscription(current: &str, upcoming: &str) -> String {
+    router_subscription("active", current).replace(
+        r#""cancelled_at":null}"#,
+        &format!(
+            r#""cancelled_at":null,"upcoming_plan_ref":"{upcoming}","upcoming_from":"2026-12-31T15:00:00Z"}}"#
+        ),
+    )
+}
+
+#[tokio::test]
+async fn a_scheduled_plan_change_posts_the_plan_at_the_period_end_and_reads_it_back() {
+    let (base, server) = serve_once(
+        200,
+        answer(scheduled_router_subscription(
+            "familia_mensual",
+            "familia_semanal",
+        )),
+    )
+    .await;
+    let read = client(&base)
+        .schedule_subscription_plan(mirror_id(), "familia_semanal")
+        .await;
+    let seen = seen(server).await;
+    assert_eq!(seen.method, "POST");
+    assert_eq!(seen.path, format!("/v1/subscriptions/{MIRROR_ID}/plan"));
+    assert!(seen.is_signed(), "the router would refuse this signature");
+    assert_eq!(
+        body_of(&seen),
+        serde_json::json!({"external_plan_ref": "familia_semanal", "at": "period_end"})
+    );
+    match read {
+        Ok(read) => {
+            assert_eq!(read.external_plan_ref, "familia_mensual", "the plan stays");
+            assert_eq!(read.upcoming_plan_ref.as_deref(), Some("familia_semanal"));
+            assert!(read.upcoming_from.is_some());
+        }
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[tokio::test]
+async fn a_subscription_from_an_older_router_has_nothing_scheduled() {
+    let (base, server) = serve_once(
+        200,
+        answer(router_subscription("active", "familia_mensual")),
+    )
+    .await;
+    let read = client(&base).get_subscription(mirror_id()).await;
+    let _ = seen(server).await;
+    match read {
+        Ok(read) => {
+            assert_eq!(read.upcoming_plan_ref, None);
+            assert_eq!(read.upcoming_from, None);
+        }
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[tokio::test]
+async fn a_cancellation_for_the_customer_says_so_and_whether_it_is_immediate() {
+    for immediate in [false, true] {
+        let (base, server) = serve_once(
+            200,
+            answer(router_subscription("cancelled", "familia_mensual")),
+        )
+        .await;
+        let read = client(&base)
+            .cancel_subscription_for_customer(mirror_id(), immediate)
+            .await;
+        let seen = seen(server).await;
+        assert_eq!(seen.path, format!("/v1/subscriptions/{MIRROR_ID}/cancel"));
+        assert!(seen.is_signed());
+        assert_eq!(
+            body_of(&seen),
+            serde_json::json!({"immediate": immediate, "on_behalf_of": "customer"})
+        );
+        assert!(read.is_ok(), "{read:?}");
+    }
+}
+
+/// An extra unit charge as the router answers it.
+fn extra_charge(status: &str, message: &str) -> String {
+    format!(
+        r#"{{"intent_id":"{MIRROR_ID}","status":"{status}","amount":{{"minor":1500000,"currency":"COP"}},"units":1,"message":{message}}}"#
+    )
+}
+
+#[tokio::test]
+async fn an_extra_unit_charge_posts_the_units_and_the_key_signed() {
+    let (base, server) = serve_once(200, answer(extra_charge("paid", "null"))).await;
+    let read = client(&base)
+        .charge_extra_units(mirror_id(), 1, "extra:student-7:1767193200")
+        .await;
+    let seen = seen(server).await;
+    assert_eq!(seen.method, "POST");
+    assert_eq!(
+        seen.path,
+        format!("/v1/subscriptions/{MIRROR_ID}/extra-unit-charge")
+    );
+    assert!(seen.is_signed());
+    assert_eq!(
+        body_of(&seen),
+        serde_json::json!({"units": 1, "idempotency_key": "extra:student-7:1767193200"})
+    );
+    match read {
+        Ok(read) => {
+            assert_eq!(read.status, ExtraChargeStatus::Paid);
+            assert_eq!(read.amount.minor, 1_500_000);
+            assert_eq!(read.message, None);
+        }
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_or_pending_extra_charge_is_an_answer_not_an_error() {
+    for (status, expected, message) in [
+        (
+            "rejected",
+            ExtraChargeStatus::Rejected,
+            r#""Fondos insuficientes""#,
+        ),
+        ("pending", ExtraChargeStatus::Pending, "null"),
+    ] {
+        let (base, server) = serve_once(200, answer(extra_charge(status, message))).await;
+        let read = client(&base)
+            .charge_extra_units(mirror_id(), 1, "key-1")
+            .await;
+        let _ = seen(server).await;
+        match read {
+            Ok(read) => assert_eq!(read.status, expected),
+            Err(error) => panic!("{error}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refused_extra_charge_keeps_the_routers_reason() {
+    let (base, server) = serve_once(
+        409,
+        r#"{"status":"error","code":409,"error_code":"CONFLICT","message":"Conflict","details":"extra_charge_refused: the subscription is in its free trial"}"#,
+    )
+    .await;
+    let read = client(&base)
+        .charge_extra_units(mirror_id(), 1, "key-1")
+        .await;
+    let _ = seen(server).await;
+    match read {
+        Err(PaymentsError::Rejected {
+            status, details, ..
+        }) => {
+            assert_eq!(status, 409);
+            assert!(details.is_some_and(|d| d.starts_with("extra_charge_refused")));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_provider_price_is_scheduled_by_its_price_and_reads_back_the_upcoming_one() {
+    let scheduled = mirror("active").replace(
+        r#""updated_at":"2026-11-15T00:00:00Z"}"#,
+        r#""updated_at":"2026-11-15T00:00:00Z","upcoming_price_ref":"price_weekly","upcoming_from":"2026-12-01T00:00:00Z"}"#,
+    );
+    let (base, server) = serve_once(200, answer(scheduled)).await;
+    let read = client(&base)
+        .schedule_provider_price(mirror_id(), "price_weekly")
+        .await;
+    let seen = seen(server).await;
+    assert_eq!(seen.method, "POST");
+    assert_eq!(
+        seen.path,
+        format!("/v1/provider-subscriptions/{MIRROR_ID}/schedule-price")
+    );
+    assert!(seen.is_signed());
+    assert_eq!(
+        body_of(&seen),
+        serde_json::json!({"price_ref": "price_weekly"})
+    );
+    match read {
+        Ok(read) => {
+            assert_eq!(read.price_ref.as_deref(), Some("price_basic"));
+            assert_eq!(read.upcoming_price_ref.as_deref(), Some("price_weekly"));
+            assert!(read.upcoming_from.is_some());
+        }
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[tokio::test]
+async fn a_provider_extra_unit_charge_posts_the_units_and_the_key_signed() {
+    let (base, server) = serve_once(200, answer(extra_charge("paid", "null"))).await;
+    let read = client(&base)
+        .charge_provider_extra_units(mirror_id(), 2, "key-2")
+        .await;
+    let seen = seen(server).await;
+    assert_eq!(
+        seen.path,
+        format!("/v1/provider-subscriptions/{MIRROR_ID}/extra-unit-charge")
+    );
+    assert!(seen.is_signed());
+    assert_eq!(
+        body_of(&seen),
+        serde_json::json!({"units": 2, "idempotency_key": "key-2"})
+    );
+    assert!(read.is_ok(), "{read:?}");
 }

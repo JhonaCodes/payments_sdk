@@ -9,7 +9,7 @@ Client of the Payments router for a product's Rust backend:
 The router decides nothing about your product. It only sends the customer to the provider's checkout (Stripe, ePayco) and tells you what happened. The full contract is the router's `llms.txt` (`https://<router>/llms.txt`).
 
 ```toml
-payments_sdk = { git = "https://github.com/JhonaCodes/payments_sdk", tag = "v0.6.0" }
+payments_sdk = { git = "https://github.com/JhonaCodes/payments_sdk", tag = "v0.7.0" }
 ```
 
 ## Integrate a product in five steps
@@ -112,7 +112,22 @@ let updated = client.update_subscription_units(subscription.subscription_id, act
 | `cancel_subscription(id, immediate)` | `POST /v1/subscriptions/{id}/cancel` | `false`: paid until `current_period_end`. `true`: the paid period ends now (also on one already cancelled) |
 | `subscriptions_of(external_user_ref)` | `GET /v1/subscriptions/by-user/{ref}` | Every subscription of that customer, newest first, with its `subscribe_url`/`manage_url`: recovers an activation whose notice was lost |
 
-Since 0.6.0 `cancel_subscription` takes `immediate`; the four methods are required by `PaymentsGateway` (a fake implements them).
+| `schedule_subscription_plan(id, external_plan_ref)` | `POST /v1/subscriptions/{id}/plan` with `"at": "period_end"` | The change waits for the next charge: plan, price and billing day stay until then, nothing is charged now; `upcoming_plan_ref`/`upcoming_from` show it. The current plan withdraws it |
+| `cancel_subscription_for_customer(id, immediate)` | `POST /v1/subscriptions/{id}/cancel` with `"on_behalf_of": "customer"` | The customer asked the merchant: `cancel_reason` `customer_request`, resumable while the paid period lasts |
+| `charge_extra_units(id, units, idempotency_key)` | `POST /v1/subscriptions/{id}/extra-unit-charge` | Charges now, once, `units` × `unit_amount` with the card; the period and the units do not change. Same key, same answer, no second charge |
+
+Since 0.6.0 `cancel_subscription` takes `immediate`; the four methods are required by `PaymentsGateway` (a fake implements them). Since 0.7.0 so are `schedule_subscription_plan`, `cancel_subscription_for_customer` and `charge_extra_units`, and `ProviderSubscriptions` requires `schedule_provider_price` and `charge_provider_extra_units`.
+
+## Scheduled changes and one-off extra units at the provider
+
+| Method | Router route | What it does |
+| --- | --- | --- |
+| `schedule_provider_price(id, price_ref)` | `POST /v1/provider-subscriptions/{id}/schedule-price` | Another price (interval or plan) from the end of the paid period, with a provider schedule: nothing charged now, no proration. `upcoming_price_ref`/`upcoming_from` show it; the current price withdraws it |
+| `charge_provider_extra_units(id, units, idempotency_key)` | `POST /v1/provider-subscriptions/{id}/extra-unit-charge` | An invoice of one line charged now to the subscription's card, priced as the next `units` at the current quantity; the cycle, the quantity and the next invoice do not change. Ask it before raising the quantity |
+
+`ExtraUnitCharge.status` is `paid`, `rejected` (with the provider's `message`) or `pending`. On ePayco a pending one is settled later and announced as a `payment` notice whose `external_order_id` is `extra-units:{subscription_id}:{idempotency_key}`. On Stripe nothing settles it by itself: send the same request again (same key, after a few minutes) and the router answers the invoice's outcome, charging at most once.
+
+The customer portal (`provider_portal`) only replaces the card and shows the invoices since router 0.13: cancelling, changing the plan or the quantity go through these methods.
 
 ## Notice types
 
@@ -123,7 +138,7 @@ Since 0.6.0 `cancel_subscription` takes `immediate`; the four methods are requir
 | `subscription_charge_upcoming` | `SubscriptionEventNotice` | tell the customer the amount and the date |
 | `subscription_cancelled` | `SubscriptionEventNotice` | no more charges; access until `current_period_end` |
 | `subscription_setup_expired` | `SubscriptionEventNotice` (`external_plan_ref`) | the card setup link expired with no card: the subscription is cancelled, drop the pending one |
-| `subscription_updated` | `SubscriptionEventNotice` (`external_plan_ref`, `reason`: `plan_changed`, `resumed`) | the plan changed or it was resumed: apply `subscription` |
+| `subscription_updated` | `SubscriptionEventNotice` (`external_plan_ref`, `reason`: `plan_changed`, `plan_change_scheduled`, `plan_change_withdrawn`, `resumed`) | the plan changed or it was resumed: apply `subscription` |
 | `provider_subscription` | `ProviderSubscriptionNotice` | a subscription the provider manages changed (`reason`: `activated`, `renewed`, `payment_failed`, `cancel_scheduled`, `resumed`, `ended`, `updated`); apply its `subscription` snapshot unless its `version` is at or below the one you applied |
 
 Record a type you do not know and answer `2xx`; never refuse it. `NoticeType` is `#[non_exhaustive]`: match it with a fallback arm.

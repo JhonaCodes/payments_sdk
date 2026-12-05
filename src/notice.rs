@@ -196,7 +196,8 @@ pub struct SubscriptionEventNotice {
     /// `subscription_setup_expired` and `subscription_updated`: the plan.
     #[serde(default)]
     pub external_plan_ref: Option<String>,
-    /// `subscription_updated`: `plan_changed` or `resumed`.
+    /// `subscription_updated`: `plan_changed`, `plan_change_scheduled`,
+    /// `plan_change_withdrawn` or `resumed`.
     #[serde(default)]
     pub reason: Option<String>,
     pub subscription: Subscription,
