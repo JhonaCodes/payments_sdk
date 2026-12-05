@@ -138,6 +138,14 @@ fn every_type_the_router_sends_is_known_and_others_are_not_refused() {
         NoticeType::parse("subscription_cancelled"),
         Some(NoticeType::SubscriptionCancelled)
     );
+    assert_eq!(
+        NoticeType::parse("subscription_setup_expired"),
+        Some(NoticeType::SubscriptionSetupExpired)
+    );
+    assert_eq!(
+        NoticeType::parse("subscription_updated"),
+        Some(NoticeType::SubscriptionUpdated)
+    );
     assert_eq!(NoticeType::parse("something_new"), None);
 
     let envelope: NoticeEnvelope = match serde_json::from_str(
@@ -356,4 +364,72 @@ fn a_provider_plan_payment_notice_names_the_routers_mirror() {
         notice.provider_subscription_id.map(|id| id.to_string()),
         Some("9d1e0000-0000-4000-8000-000000000010".to_owned())
     );
+}
+
+/// The router's subscription in a notice, `status` and `plan`.
+fn notice_subscription(status: &str, plan: &str) -> String {
+    format!(
+        r#"{{
+            "subscription_id": "9d8e0000-0000-4000-8000-000000000006",
+            "status": "{status}",
+            "cancel_reason": null,
+            "external_user_ref": "family:42",
+            "external_plan_ref": "{plan}",
+            "plan_name": "Familia",
+            "amount": {{"minor": 990000, "currency": "COP"}},
+            "units": 1,
+            "interval_unit": "week",
+            "interval_count": 1,
+            "current_period_end": "2026-12-12T00:00:00Z",
+            "failed_charges": 0,
+            "has_payment_method": true
+        }}"#
+    )
+}
+
+#[test]
+fn a_plan_change_notice_names_the_plan_and_the_reason() {
+    let json = format!(
+        r#"{{
+            "event_id": "7c1e0000-0000-4000-8000-000000000011",
+            "type": "subscription_updated",
+            "subscription_id": "9d8e0000-0000-4000-8000-000000000006",
+            "external_user_ref": "family:42",
+            "external_plan_ref": "familia_semanal",
+            "reason": "plan_changed",
+            "subscription": {}
+        }}"#,
+        notice_subscription("active", "familia_semanal")
+    );
+    let notice: SubscriptionEventNotice = match serde_json::from_str(&json) {
+        Ok(notice) => notice,
+        Err(error) => panic!("{error}"),
+    };
+    assert_eq!(notice.notice_type, NoticeType::SubscriptionUpdated);
+    assert_eq!(notice.reason.as_deref(), Some("plan_changed"));
+    assert_eq!(notice.external_plan_ref.as_deref(), Some("familia_semanal"));
+    assert_eq!(notice.subscription.external_plan_ref, "familia_semanal");
+}
+
+#[test]
+fn an_expired_setup_notice_names_the_plan() {
+    let json = format!(
+        r#"{{
+            "event_id": "7c1e0000-0000-4000-8000-000000000012",
+            "type": "subscription_setup_expired",
+            "subscription_id": "9d8e0000-0000-4000-8000-000000000006",
+            "external_user_ref": "family:42",
+            "external_plan_ref": "familia_mensual",
+            "subscription": {}
+        }}"#,
+        notice_subscription("cancelled", "familia_mensual")
+    );
+    let notice: SubscriptionEventNotice = match serde_json::from_str(&json) {
+        Ok(notice) => notice,
+        Err(error) => panic!("{error}"),
+    };
+    assert_eq!(notice.notice_type, NoticeType::SubscriptionSetupExpired);
+    assert_eq!(notice.external_plan_ref.as_deref(), Some("familia_mensual"));
+    assert_eq!(notice.reason, None);
+    assert_eq!(notice.subscription.status, SubscriptionStatus::Cancelled);
 }

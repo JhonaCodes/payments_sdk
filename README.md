@@ -9,7 +9,7 @@ Client of the Payments router for a product's Rust backend:
 The router decides nothing about your product. It only sends the customer to the provider's checkout (Stripe, ePayco) and tells you what happened. The full contract is the router's `llms.txt` (`https://<router>/llms.txt`).
 
 ```toml
-payments_sdk = { git = "https://github.com/JhonaCodes/payments_sdk", tag = "v0.5.0" }
+payments_sdk = { git = "https://github.com/JhonaCodes/payments_sdk", tag = "v0.6.0" }
 ```
 
 ## Integrate a product in five steps
@@ -103,6 +103,17 @@ let updated = client.update_subscription_units(subscription.subscription_id, act
 - `Plan::period_amount(units)` and `period_amount(...)` compute the charge exactly as the router does, to show the next charge before asking the router.
 - `Subscription` adds `base_amount`, `unit_amount`, `included_units` and `units`; `amount` is the next period's charge. A `subscription_charge` notice's top-level `amount` is what that charge took.
 
+## Managing a router subscription
+
+| Method | Router route | What it does |
+| --- | --- | --- |
+| `change_subscription_plan(id, external_plan_ref)` | `POST /v1/subscriptions/{id}/plan` | Another active plan in the same currency, from the next charge; keeps `units`. `409` cancelled or `charge_in_progress` (retry later), `422` unusable plan |
+| `resume_subscription(id)` | `POST /v1/subscriptions/{id}/resume` | A cancelled subscription whose paid period has not ended and that keeps its card is active again; next charge at `current_period_end`. Else `409` with details starting `not_resumable` |
+| `cancel_subscription(id, immediate)` | `POST /v1/subscriptions/{id}/cancel` | `false`: paid until `current_period_end`. `true`: the paid period ends now (also on one already cancelled) |
+| `subscriptions_of(external_user_ref)` | `GET /v1/subscriptions/by-user/{ref}` | Every subscription of that customer, newest first, with its `subscribe_url`/`manage_url`: recovers an activation whose notice was lost |
+
+Since 0.6.0 `cancel_subscription` takes `immediate`; the four methods are required by `PaymentsGateway` (a fake implements them).
+
 ## Notice types
 
 | `type` | Read it as | Act on |
@@ -111,6 +122,8 @@ let updated = client.update_subscription_units(subscription.subscription_id, act
 | `subscription_charge` | `PaymentNotice` (with `subscription`) | a router subscription's charge; access until `current_period_end` |
 | `subscription_charge_upcoming` | `SubscriptionEventNotice` | tell the customer the amount and the date |
 | `subscription_cancelled` | `SubscriptionEventNotice` | no more charges; access until `current_period_end` |
+| `subscription_setup_expired` | `SubscriptionEventNotice` (`external_plan_ref`) | the card setup link expired with no card: the subscription is cancelled, drop the pending one |
+| `subscription_updated` | `SubscriptionEventNotice` (`external_plan_ref`, `reason`: `plan_changed`, `resumed`) | the plan changed or it was resumed: apply `subscription` |
 | `provider_subscription` | `ProviderSubscriptionNotice` | a subscription the provider manages changed (`reason`: `activated`, `renewed`, `payment_failed`, `cancel_scheduled`, `resumed`, `ended`, `updated`); apply its `subscription` snapshot unless its `version` is at or below the one you applied |
 
 Record a type you do not know and answer `2xx`; never refuse it. `NoticeType` is `#[non_exhaustive]`: match it with a fallback arm.

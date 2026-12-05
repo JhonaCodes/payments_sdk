@@ -101,6 +101,12 @@ pub enum NoticeType {
     SubscriptionChargeUpcoming,
     /// The customer cancelled a router subscription (ePayco).
     SubscriptionCancelled,
+    /// A router subscription's card setup link expired without a card: it
+    /// is cancelled (`setup_expired`); drop the pending subscription.
+    SubscriptionSetupExpired,
+    /// A router subscription changed without a charge: its plan changed or
+    /// it was resumed (`reason`). `subscription` is its state now.
+    SubscriptionUpdated,
     /// A subscription the provider manages changed (renewed, failed,
     /// cancelled, a new price…): read it as [`ProviderSubscriptionNotice`].
     ProviderSubscription,
@@ -115,6 +121,8 @@ impl NoticeType {
             "subscription_charge" => Some(Self::SubscriptionCharge),
             "subscription_charge_upcoming" => Some(Self::SubscriptionChargeUpcoming),
             "subscription_cancelled" => Some(Self::SubscriptionCancelled),
+            "subscription_setup_expired" => Some(Self::SubscriptionSetupExpired),
+            "subscription_updated" => Some(Self::SubscriptionUpdated),
             "provider_subscription" => Some(Self::ProviderSubscription),
             _ => None,
         }
@@ -163,7 +171,9 @@ pub struct PaymentNotice {
     pub provider_subscription_id: Option<Uuid>,
 }
 
-/// A `subscription_charge_upcoming` or `subscription_cancelled` notice.
+/// A `subscription_charge_upcoming`, `subscription_cancelled`,
+/// `subscription_setup_expired` or `subscription_updated` notice: no charge,
+/// the subscription as it is now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubscriptionEventNotice {
     pub event_id: Uuid,
@@ -183,6 +193,12 @@ pub struct SubscriptionEventNotice {
     /// `subscription_cancelled`: who cancelled (`customer`).
     #[serde(default)]
     pub cancelled_by: Option<String>,
+    /// `subscription_setup_expired` and `subscription_updated`: the plan.
+    #[serde(default)]
+    pub external_plan_ref: Option<String>,
+    /// `subscription_updated`: `plan_changed` or `resumed`.
+    #[serde(default)]
+    pub reason: Option<String>,
     pub subscription: Subscription,
 }
 
