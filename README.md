@@ -125,7 +125,7 @@ Since 0.6.0 `cancel_subscription` takes `immediate`; the four methods are requir
 | `schedule_provider_price(id, price_ref)` | `POST /v1/provider-subscriptions/{id}/schedule-price` | Another price (interval or plan) from the end of the paid period, with a provider schedule: nothing charged now, no proration. `upcoming_price_ref`/`upcoming_from` show it; the current price withdraws it |
 | `charge_provider_extra_units(id, units, idempotency_key)` | `POST /v1/provider-subscriptions/{id}/extra-unit-charge` | An invoice of one line charged now to the subscription's card, priced as the next `units` at the current quantity; the cycle, the quantity and the next invoice do not change. Ask it before raising the quantity |
 
-`ExtraUnitCharge.status` is `paid`, `rejected` (with the provider's `message`) or `pending`: a pending one is settled later and announced as a `payment` notice whose `external_order_id` is `extra-units:{subscription_id}:{idempotency_key}`.
+`ExtraUnitCharge.status` is `paid`, `rejected` (with the provider's `message`) or `pending`. On ePayco a pending one is settled later and announced as a `payment` notice whose `external_order_id` is `extra-units:{subscription_id}:{idempotency_key}`. On Stripe nothing settles it by itself: send the same request again (same key, after a few minutes) and the router answers the invoice's outcome, charging at most once.
 
 The customer portal (`provider_portal`) only replaces the card and shows the invoices since router 0.13: cancelling, changing the plan or the quantity go through these methods.
 

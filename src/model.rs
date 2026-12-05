@@ -325,9 +325,12 @@ pub struct ProviderSubscription {
 pub enum ExtraChargeStatus {
     Paid,
     Rejected,
-    /// Not settled yet: the router tells the merchant with the usual
-    /// `payment` notice, whose `external_order_id` is
-    /// `extra-units:{subscription_id}:{idempotency_key}`.
+    /// Not settled yet. ePayco: the router settles it and tells the
+    /// merchant with the usual `payment` notice, whose `external_order_id`
+    /// is `extra-units:{subscription_id}:{idempotency_key}`. Stripe: nothing
+    /// settles it by itself; send the same request again (same key, after a
+    /// few minutes) and the router answers the invoice's outcome, charging
+    /// at most once.
     Pending,
 }
 
