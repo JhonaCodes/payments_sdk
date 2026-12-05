@@ -161,6 +161,13 @@ pub struct Subscription {
     pub manage_url: Option<String>,
     #[serde(default)]
     pub cancelled_at: Option<DateTime<Utc>>,
+    /// The plan a scheduled change moves it to at `upcoming_from` (its next
+    /// charge, which already follows that plan). `None`: nothing scheduled
+    /// (or a router before 0.13).
+    #[serde(default)]
+    pub upcoming_plan_ref: Option<String>,
+    #[serde(default)]
+    pub upcoming_from: Option<DateTime<Utc>>,
 }
 
 /// A plan of the merchant at the router (`GET /v1/plans`).
@@ -303,6 +310,38 @@ pub struct ProviderSubscription {
     pub created_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub updated_at: Option<DateTime<Utc>>,
+    /// The price the provider moves the plan to at `upcoming_from` (the end
+    /// of the paid period), nothing charged before. `None`: nothing
+    /// scheduled (or a router before 0.13).
+    #[serde(default)]
+    pub upcoming_price_ref: Option<String>,
+    #[serde(default)]
+    pub upcoming_from: Option<DateTime<Utc>>,
+}
+
+/// How a one-off extra unit charge ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtraChargeStatus {
+    Paid,
+    Rejected,
+    /// Not settled yet: the router tells the merchant with the usual
+    /// `payment` notice, whose `external_order_id` is
+    /// `extra-units:{subscription_id}:{idempotency_key}`.
+    Pending,
+}
+
+/// The answer of [`crate::PaymentsGateway::charge_extra_units`] and
+/// [`crate::ProviderSubscriptions::charge_provider_extra_units`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraUnitCharge {
+    pub intent_id: Uuid,
+    pub status: ExtraChargeStatus,
+    pub amount: Money,
+    pub units: u32,
+    /// The provider's reason of a rejection.
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 /// `POST /v1/provider-subscriptions/adopt`: registers the mirror of a

@@ -17,10 +17,10 @@ pub mod signature;
 pub use client::{PaymentsClient, PaymentsConfig, PaymentsGateway, ProviderSubscriptions};
 pub use error::PaymentsError;
 pub use model::{
-    AddedItem, AdoptProviderSubscription, CreateIntent, CreateSubscription, Intent, IntentStatus,
-    Money, Plan, PortalSession, PriceTier, Proration, ProviderPrice, ProviderSubscription,
-    ProviderSubscriptionStatus, Subscription, SubscriptionStatus, UsageEvent, UsageFailure,
-    UsageReport, period_amount,
+    AddedItem, AdoptProviderSubscription, CreateIntent, CreateSubscription, ExtraChargeStatus,
+    ExtraUnitCharge, Intent, IntentStatus, Money, Plan, PortalSession, PriceTier, Proration,
+    ProviderPrice, ProviderSubscription, ProviderSubscriptionStatus, Subscription,
+    SubscriptionStatus, UsageEvent, UsageFailure, UsageReport, period_amount,
 };
 pub use notice::{
     NoticeEnvelope, NoticeRejection, NoticeType, PaymentNotice, ProviderInvoice,
