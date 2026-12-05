@@ -70,11 +70,42 @@ pub trait PaymentsGateway: Send + Sync {
     ) -> Result<Subscription, PaymentsError>;
     /// A router subscription as it is now.
     async fn get_subscription(&self, subscription_id: Uuid) -> Result<Subscription, PaymentsError>;
-    /// Stops a router subscription's charges; paid until its period end.
+    /// Stops a router subscription's charges
+    /// (`POST /v1/subscriptions/{id}/cancel`). With `immediate: false` it
+    /// stays paid until `current_period_end`; with `immediate: true` the
+    /// paid period ends now (`current_period_end` = now), also on one already
+    /// cancelled. A setup still `incomplete` is cancelled either way.
     async fn cancel_subscription(
         &self,
         subscription_id: Uuid,
+        immediate: bool,
     ) -> Result<Subscription, PaymentsError>;
+    /// Moves a router subscription to another active plan of the merchant
+    /// in the same currency, from the next charge
+    /// (`POST /v1/subscriptions/{id}/plan`): the paid period stays, the units
+    /// are kept and the next period follows the new plan. `409` cancelled
+    /// or a charge settling (`charge_in_progress`, retry later); `422` an
+    /// unknown or inactive plan, or another currency.
+    async fn change_subscription_plan(
+        &self,
+        subscription_id: Uuid,
+        external_plan_ref: &str,
+    ) -> Result<Subscription, PaymentsError>;
+    /// Resumes a cancelled router subscription whose paid period has not
+    /// ended and that keeps its card (`POST /v1/subscriptions/{id}/resume`):
+    /// it is active again and the next charge is at `current_period_end`.
+    /// Anything else is a `409` whose details start with `not_resumable`.
+    async fn resume_subscription(
+        &self,
+        subscription_id: Uuid,
+    ) -> Result<Subscription, PaymentsError>;
+    /// Every router subscription of the merchant for `external_user_ref`,
+    /// newest first (`GET /v1/subscriptions/by-user/{external_user_ref}`):
+    /// what recovers an activation whose notice was lost.
+    async fn subscriptions_of(
+        &self,
+        external_user_ref: &str,
+    ) -> Result<Vec<Subscription>, PaymentsError>;
     /// Sets the units of a router subscription whose plan has unit pricing
     /// (`POST /v1/subscriptions/{id}/units`). They apply from the next
     /// charge, never mid-period; the same units again change nothing, so a
@@ -214,13 +245,51 @@ impl PaymentsGateway for PaymentsClient {
     async fn cancel_subscription(
         &self,
         subscription_id: Uuid,
+        immediate: bool,
     ) -> Result<Subscription, PaymentsError> {
-        self.call::<(), _>(
+        self.call(
             Method::POST,
             &format!("/v1/subscriptions/{subscription_id}/cancel"),
-            None,
+            Some(&ImmediateBody { immediate }),
         )
         .await
+    }
+
+    async fn change_subscription_plan(
+        &self,
+        subscription_id: Uuid,
+        external_plan_ref: &str,
+    ) -> Result<Subscription, PaymentsError> {
+        self.call(
+            Method::POST,
+            &format!("/v1/subscriptions/{subscription_id}/plan"),
+            Some(&PlanBody { external_plan_ref }),
+        )
+        .await
+    }
+
+    async fn resume_subscription(
+        &self,
+        subscription_id: Uuid,
+    ) -> Result<Subscription, PaymentsError> {
+        self.call(
+            Method::POST,
+            &format!("/v1/subscriptions/{subscription_id}/resume"),
+            Some(&EmptyBody {}),
+        )
+        .await
+    }
+
+    async fn subscriptions_of(
+        &self,
+        external_user_ref: &str,
+    ) -> Result<Vec<Subscription>, PaymentsError> {
+        let path = format!(
+            "/v1/subscriptions/by-user/{}",
+            path_segment(external_user_ref)
+        );
+        let page: SubscriptionItems = self.call::<(), _>(Method::GET, &path, None).await?;
+        Ok(page.items)
     }
 
     async fn update_subscription_units(
@@ -244,6 +313,22 @@ impl PaymentsGateway for PaymentsClient {
 #[derive(Serialize)]
 struct UnitsBody {
     units: u32,
+}
+
+#[derive(Serialize)]
+struct ImmediateBody {
+    immediate: bool,
+}
+
+#[derive(Serialize)]
+struct PlanBody<'a> {
+    external_plan_ref: &'a str,
+}
+
+/// `{"items": [...]}` of the router's listing of one customer.
+#[derive(serde::Deserialize)]
+struct SubscriptionItems {
+    items: Vec<Subscription>,
 }
 
 /// What a merchant asks the router about the subscriptions a provider

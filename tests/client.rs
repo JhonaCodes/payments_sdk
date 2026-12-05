@@ -720,3 +720,113 @@ async fn a_graduated_price_lists_its_tiers() {
         Err(error) => panic!("{error}"),
     }
 }
+
+/// A router subscription as the router answers it, in `status`.
+fn router_subscription(status: &str, plan: &str) -> String {
+    format!(
+        r#"{{"subscription_id":"{MIRROR_ID}","status":"{status}","cancel_reason":null,"external_user_ref":"family:42","external_plan_ref":"{plan}","plan_name":"Familia","amount":{{"minor":3500000,"currency":"COP"}},"base_amount":{{"minor":3500000,"currency":"COP"}},"unit_amount":{{"minor":1500000,"currency":"COP"}},"included_units":1,"units":1,"interval_unit":"month","interval_count":1,"current_period_start":null,"current_period_end":"2026-12-31T15:00:00Z","next_charge_at":null,"failed_charges":0,"has_payment_method":true,"subscribe_url":null,"manage_url":"https://payment.example/v1/billing/manage/x","cancelled_at":null}}"#
+    )
+}
+
+#[tokio::test]
+async fn a_plan_change_posts_the_plan_signed() {
+    let (base, server) = serve_once(
+        200,
+        answer(router_subscription("active", "familia_semanal")),
+    )
+    .await;
+    let read = client(&base)
+        .change_subscription_plan(mirror_id(), "familia_semanal")
+        .await;
+    let seen = seen(server).await;
+    assert_eq!(seen.method, "POST");
+    assert_eq!(seen.path, format!("/v1/subscriptions/{MIRROR_ID}/plan"));
+    assert!(seen.is_signed(), "the router would refuse this signature");
+    assert_eq!(
+        body_of(&seen),
+        serde_json::json!({"external_plan_ref": "familia_semanal"})
+    );
+    match read {
+        Ok(read) => assert_eq!(read.external_plan_ref, "familia_semanal"),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[tokio::test]
+async fn a_router_resume_posts_an_empty_object() {
+    let (base, server) = serve_once(
+        200,
+        answer(router_subscription("active", "familia_mensual")),
+    )
+    .await;
+    let read = client(&base).resume_subscription(mirror_id()).await;
+    let seen = seen(server).await;
+    assert_eq!(seen.method, "POST");
+    assert_eq!(seen.path, format!("/v1/subscriptions/{MIRROR_ID}/resume"));
+    assert!(seen.is_signed());
+    assert_eq!(body_of(&seen), serde_json::json!({}));
+    assert!(read.is_ok(), "{read:?}");
+}
+
+#[tokio::test]
+async fn a_resume_that_cannot_happen_is_a_409_not_resumable() {
+    let (base, server) = serve_once(
+        409,
+        r#"{"status":"error","code":409,"error_code":"CONFLICT","message":"Conflict","details":"not_resumable: its paid period has ended"}"#,
+    )
+    .await;
+    let read = client(&base).resume_subscription(mirror_id()).await;
+    let _ = seen(server).await;
+    match read {
+        Err(PaymentsError::Rejected {
+            status, details, ..
+        }) => {
+            assert_eq!(status, 409);
+            assert!(details.is_some_and(|d| d.starts_with("not_resumable")));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_router_cancel_says_whether_it_is_immediate() {
+    for immediate in [true, false] {
+        let (base, server) = serve_once(
+            200,
+            answer(router_subscription("cancelled", "familia_mensual")),
+        )
+        .await;
+        let read = client(&base)
+            .cancel_subscription(mirror_id(), immediate)
+            .await;
+        let seen = seen(server).await;
+        assert_eq!(seen.method, "POST");
+        assert_eq!(seen.path, format!("/v1/subscriptions/{MIRROR_ID}/cancel"));
+        assert!(seen.is_signed());
+        assert_eq!(body_of(&seen), serde_json::json!({"immediate": immediate}));
+        assert!(read.is_ok(), "{read:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_subscriptions_of_a_customer_are_asked_with_the_ref_in_the_signed_path() {
+    let items = format!(
+        r#"{{"items":[{},{}]}}"#,
+        router_subscription("incomplete", "familia_semanal"),
+        router_subscription("cancelled", "familia_mensual")
+    );
+    let (base, server) = serve_once(200, answer(items)).await;
+    let read = client(&base).subscriptions_of("family:42").await;
+    let seen = seen(server).await;
+    assert_eq!(seen.method, "GET");
+    assert_eq!(seen.path, "/v1/subscriptions/by-user/family%3A42");
+    assert!(seen.body.is_empty());
+    assert!(seen.is_signed(), "the ref must be inside the signed path");
+    match read {
+        Ok(read) => {
+            assert_eq!(read.len(), 2);
+            assert_eq!(read[0].external_plan_ref, "familia_semanal");
+        }
+        Err(error) => panic!("{error}"),
+    }
+}
