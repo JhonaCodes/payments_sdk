@@ -63,6 +63,14 @@ pub trait PaymentsGateway: Send + Sync {
     async fn create_intent(&self, intent: &CreateIntent) -> Result<Intent, PaymentsError>;
     /// The intent as the router has it now (the only source of truth).
     async fn get_intent(&self, intent_id: Uuid) -> Result<Intent, PaymentsError>;
+    /// Withdraws a checkout the customer has not paid
+    /// (`POST /v1/intents/{id}/cancel`, router 0.14+): the provider's page
+    /// is closed (a Stripe Checkout Session is expired) and the intent ends
+    /// `expired`, which frees its `external_order_id`. One already `expired`
+    /// or `rejected` answers as it is. `409` when the customer paid, is
+    /// paying, or the charge is held for review: nothing was withdrawn,
+    /// and its notice settles it.
+    async fn cancel_intent(&self, intent_id: Uuid) -> Result<Intent, PaymentsError>;
     /// Opens a router subscription (`POST /v1/subscriptions`, ePayco).
     async fn create_subscription(
         &self,
@@ -260,6 +268,15 @@ impl PaymentsGateway for PaymentsClient {
     async fn get_intent(&self, intent_id: Uuid) -> Result<Intent, PaymentsError> {
         self.call::<(), _>(Method::GET, &format!("/v1/intents/{intent_id}"), None)
             .await
+    }
+
+    async fn cancel_intent(&self, intent_id: Uuid) -> Result<Intent, PaymentsError> {
+        self.call(
+            Method::POST,
+            &format!("/v1/intents/{intent_id}/cancel"),
+            Some(&serde_json::json!({})),
+        )
+        .await
     }
 
     async fn create_subscription(

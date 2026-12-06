@@ -110,6 +110,16 @@ pub enum NoticeType {
     /// A subscription the provider manages changed (renewed, failed,
     /// cancelled, a new price…): read it as [`ProviderSubscriptionNotice`].
     ProviderSubscription,
+    /// A paid charge of a router subscription (ePayco) was reversed or held
+    /// by the provider after it was paid (router 0.14+): the money moved
+    /// back. `reason` is `payment_reversed`; `subscription` is its state
+    /// now, still charging: stop the service and cancel it.
+    SubscriptionSuspended,
+    /// The provider holds the money of a paid charge of a router
+    /// subscription for review (ePayco's «Retenido», router 0.14+): nothing
+    /// moved back yet. `reason` is `payment_held`. Record it for review; a
+    /// later reversal comes as `subscription_suspended`.
+    SubscriptionChargeHeld,
 }
 
 impl NoticeType {
@@ -124,6 +134,8 @@ impl NoticeType {
             "subscription_setup_expired" => Some(Self::SubscriptionSetupExpired),
             "subscription_updated" => Some(Self::SubscriptionUpdated),
             "provider_subscription" => Some(Self::ProviderSubscription),
+            "subscription_suspended" => Some(Self::SubscriptionSuspended),
+            "subscription_charge_held" => Some(Self::SubscriptionChargeHeld),
             _ => None,
         }
     }
@@ -172,8 +184,9 @@ pub struct PaymentNotice {
 }
 
 /// A `subscription_charge_upcoming`, `subscription_cancelled`,
-/// `subscription_setup_expired` or `subscription_updated` notice: no charge,
-/// the subscription as it is now.
+/// `subscription_setup_expired`, `subscription_updated` or
+/// `subscription_suspended` notice: no charge, the subscription as it is
+/// now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubscriptionEventNotice {
     pub event_id: Uuid,
@@ -197,7 +210,10 @@ pub struct SubscriptionEventNotice {
     #[serde(default)]
     pub external_plan_ref: Option<String>,
     /// `subscription_updated`: `plan_changed`, `plan_change_scheduled`,
-    /// `plan_change_withdrawn` or `resumed`.
+    /// `plan_change_withdrawn`, `resumed` or `renewal_skipped` (the renewal
+    /// could not be attempted: the subscription is `past_due`).
+    /// `subscription_suspended`: `payment_reversed`.
+    /// `subscription_charge_held`: `payment_held`.
     #[serde(default)]
     pub reason: Option<String>,
     pub subscription: Subscription,
@@ -222,6 +238,10 @@ pub enum ProviderSubscriptionReason {
     Ended,
     /// Anything else changed (price, state, period).
     Updated,
+    /// One of its charges was disputed (a chargeback) or refunded in full
+    /// at the provider, outside the merchant (router 0.14+): the money moved
+    /// back. Stop the service and cancel the subscription.
+    Suspended,
     #[serde(other)]
     Unknown,
 }

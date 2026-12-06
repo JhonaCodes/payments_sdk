@@ -9,7 +9,7 @@ Client of the Payments router for a product's Rust backend:
 The router decides nothing about your product. It only sends the customer to the provider's checkout (Stripe, ePayco) and tells you what happened. The full contract is the router's `llms.txt` (`https://<router>/llms.txt`).
 
 ```toml
-payments_sdk = { git = "https://github.com/JhonaCodes/payments_sdk", tag = "v0.7.0" }
+payments_sdk = { git = "https://github.com/JhonaCodes/payments_sdk", tag = "v0.8.0" }
 ```
 
 ## Integrate a product in five steps
@@ -116,7 +116,7 @@ let updated = client.update_subscription_units(subscription.subscription_id, act
 | `cancel_subscription_for_customer(id, immediate)` | `POST /v1/subscriptions/{id}/cancel` with `"on_behalf_of": "customer"` | The customer asked the merchant: `cancel_reason` `customer_request`, resumable while the paid period lasts |
 | `charge_extra_units(id, units, idempotency_key)` | `POST /v1/subscriptions/{id}/extra-unit-charge` | Charges now, once, `units` × `unit_amount` with the card; the period and the units do not change. Same key, same answer, no second charge |
 
-Since 0.6.0 `cancel_subscription` takes `immediate`; the four methods are required by `PaymentsGateway` (a fake implements them). Since 0.7.0 so are `schedule_subscription_plan`, `cancel_subscription_for_customer` and `charge_extra_units`, and `ProviderSubscriptions` requires `schedule_provider_price` and `charge_provider_extra_units`.
+Since 0.8.0 `PaymentsGateway` also requires `cancel_intent` (router 0.14+): it withdraws a checkout nobody paid, so a merchant keeps one live checkout per customer (`409` when it was paid or is being paid). Since 0.6.0 `cancel_subscription` takes `immediate`; the four methods are required by `PaymentsGateway` (a fake implements them). Since 0.7.0 so are `schedule_subscription_plan`, `cancel_subscription_for_customer` and `charge_extra_units`, and `ProviderSubscriptions` requires `schedule_provider_price` and `charge_provider_extra_units`.
 
 ## Scheduled changes and one-off extra units at the provider
 
@@ -139,7 +139,11 @@ The customer portal (`provider_portal`) only replaces the card and shows the inv
 | `subscription_cancelled` | `SubscriptionEventNotice` | no more charges; access until `current_period_end` |
 | `subscription_setup_expired` | `SubscriptionEventNotice` (`external_plan_ref`) | the card setup link expired with no card: the subscription is cancelled, drop the pending one |
 | `subscription_updated` | `SubscriptionEventNotice` (`external_plan_ref`, `reason`: `plan_changed`, `plan_change_scheduled`, `plan_change_withdrawn`, `resumed`) | the plan changed or it was resumed: apply `subscription` |
-| `provider_subscription` | `ProviderSubscriptionNotice` | a subscription the provider manages changed (`reason`: `activated`, `renewed`, `payment_failed`, `cancel_scheduled`, `resumed`, `ended`, `updated`); apply its `subscription` snapshot unless its `version` is at or below the one you applied |
+| `provider_subscription` | `ProviderSubscriptionNotice` | a subscription the provider manages changed (`reason`: `activated`, `renewed`, `payment_failed`, `cancel_scheduled`, `resumed`, `ended`, `updated`, `suspended`); apply its `subscription` snapshot unless its `version` is at or below the one you applied. `suspended` (router 0.14+): one of its charges was disputed or refunded in full at the provider; stop the service and cancel it, whatever its version |
+| `subscription_suspended` | `SubscriptionEventNotice` (`reason`: `payment_reversed`) | router 0.14+: a paid charge of a router subscription was reversed by ePayco (state 6); stop the service and cancel the subscription |
+| `subscription_charge_held` | `SubscriptionEventNotice` (`reason`: `payment_held`) | router 0.14+: ePayco holds the money of a paid charge for review (state 7); record it, nothing moved back yet |
+
+Since 0.8.0 `Subscription` and `ProviderSubscription` carry `suspended_at`: the reconciliation sees a suspension even when its notice was lost.
 
 Record a type you do not know and answer `2xx`; never refuse it. `NoticeType` is `#[non_exhaustive]`: match it with a fallback arm.
 

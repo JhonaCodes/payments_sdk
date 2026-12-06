@@ -1039,3 +1039,43 @@ async fn a_provider_extra_unit_charge_posts_the_units_and_the_key_signed() {
     );
     assert!(read.is_ok(), "{read:?}");
 }
+
+#[tokio::test]
+async fn a_checkout_is_withdrawn_with_a_signed_post_and_answers_the_intent() {
+    let id = Uuid::new_v4();
+    let (base, server) = serve_once(
+        200,
+        r#"{"data":{"intent_id":"a2af5b58-9353-4b4c-bf8e-8be1cf1592e4","status":"expired","provider":"stripe"}}"#,
+    )
+    .await;
+    let intent = client(&base).cancel_intent(id).await;
+    let seen = seen(server).await;
+    assert_eq!(seen.method, "POST");
+    assert_eq!(seen.path, format!("/v1/intents/{id}/cancel"));
+    assert!(seen.is_signed());
+    assert_eq!(body_of(&seen), serde_json::json!({}));
+    match intent {
+        Ok(intent) => assert_eq!(intent.status, IntentStatus::Expired),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[tokio::test]
+async fn a_paid_checkout_is_not_withdrawn() {
+    let (base, server) = serve_once(
+        409,
+        r#"{"error_code":"checkout_not_cancellable","details":"checkout_not_cancellable: the intent is paid"}"#,
+    )
+    .await;
+    let refused = client(&base).cancel_intent(Uuid::new_v4()).await;
+    let _ = seen(server).await;
+    match refused {
+        Err(PaymentsError::Rejected {
+            status, error_code, ..
+        }) => {
+            assert_eq!(status, 409);
+            assert_eq!(error_code.as_deref(), Some("checkout_not_cancellable"));
+        }
+        other => panic!("{other:?}"),
+    }
+}

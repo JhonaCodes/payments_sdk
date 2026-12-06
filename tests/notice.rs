@@ -433,3 +433,63 @@ fn an_expired_setup_notice_names_the_plan() {
     assert_eq!(notice.reason, None);
     assert_eq!(notice.subscription.status, SubscriptionStatus::Cancelled);
 }
+
+#[test]
+fn a_suspension_notice_names_the_reversed_subscription() {
+    assert_eq!(
+        NoticeType::parse("subscription_suspended"),
+        Some(NoticeType::SubscriptionSuspended)
+    );
+    let json = format!(
+        r#"{{
+            "event_id": "7c1e0000-0000-4000-8000-000000000013",
+            "type": "subscription_suspended",
+            "subscription_id": "9d8e0000-0000-4000-8000-000000000006",
+            "external_user_ref": "family:42",
+            "reason": "payment_reversed",
+            "subscription": {}
+        }}"#,
+        notice_subscription("active", "familia_mensual")
+    );
+    let notice: SubscriptionEventNotice = match serde_json::from_str(&json) {
+        Ok(notice) => notice,
+        Err(error) => panic!("{error}"),
+    };
+    assert_eq!(notice.notice_type, NoticeType::SubscriptionSuspended);
+    assert_eq!(notice.reason.as_deref(), Some("payment_reversed"));
+    assert_eq!(notice.subscription.status, SubscriptionStatus::Active);
+}
+
+#[test]
+fn a_disputed_provider_subscription_reads_as_suspended() {
+    let json = format!(
+        r#"{{"event_id":"7c1e0000-0000-4000-8000-000000000014","type":"provider_subscription","reason":"suspended","external_user_ref":"u","subscription":{MIRROR}}}"#
+    );
+    let notice: ProviderSubscriptionNotice = match serde_json::from_str(&json) {
+        Ok(notice) => notice,
+        Err(error) => panic!("{error}"),
+    };
+    assert_eq!(notice.reason, ProviderSubscriptionReason::Suspended);
+}
+
+#[test]
+fn a_held_charge_notice_is_known_and_a_suspension_reads_from_the_snapshot() {
+    assert_eq!(
+        NoticeType::parse("subscription_charge_held"),
+        Some(NoticeType::SubscriptionChargeHeld)
+    );
+    let json = notice_subscription("active", "familia_mensual").replace(
+        "\"failed_charges\": 0,",
+        "\"failed_charges\": 0, \"suspended_at\": \"2026-12-07T10:00:00Z\",",
+    );
+    let subscription: payments_sdk::model::Subscription = match serde_json::from_str(&json) {
+        Ok(subscription) => subscription,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(subscription.suspended_at.is_some());
+    let mirror: payments_sdk::model::ProviderSubscription = match serde_json::from_str(MIRROR) {
+        Ok(mirror) => mirror,
+        Err(error) => panic!("{error}"),
+    };
+    assert_eq!(mirror.suspended_at, None, "a router before 0.14 sends none");
+}
