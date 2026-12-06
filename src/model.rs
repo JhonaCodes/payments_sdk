@@ -129,6 +129,11 @@ pub struct Subscription {
     /// What the next period charges: `base_amount` plus `unit_amount` for
     /// every unit above `included_units`.
     pub amount: Money,
+    /// When a paid charge of it was reversed at the provider (router 0.14+;
+    /// `None`: never). A suspended subscription never gives the service
+    /// again: the merchant stops it.
+    #[serde(default)]
+    pub suspended_at: Option<DateTime<Utc>>,
     /// The base amount the customer accepted (routers before 0.10 do not
     /// send it).
     #[serde(default)]
@@ -315,6 +320,11 @@ pub struct ProviderSubscription {
     /// scheduled (or a router before 0.13).
     #[serde(default)]
     pub upcoming_price_ref: Option<String>,
+    /// When a charge of its customer was disputed or refunded in full at the
+    /// provider (router 0.14+; `None`: never). A suspended subscription never
+    /// gives the service again, whatever notice was lost.
+    #[serde(default)]
+    pub suspended_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub upcoming_from: Option<DateTime<Utc>>,
 }
