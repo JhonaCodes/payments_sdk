@@ -158,7 +158,7 @@ A charge with `provider_plan` opens a subscription the provider bills with the m
 | `cancel_provider_subscription(id, at_period_end)` | `POST …/{id}/cancel` | ends it now or at the period end |
 | `resume_provider_subscription(id)` | `POST …/{id}/resume` | undoes a scheduled end |
 | `change_provider_price(id, price_ref, proration)` | `POST …/{id}/change-price` | moves the base item to another price |
-| `set_provider_subscription_quantity(id, quantity)` | `POST …/{id}/quantity` | sets the units of the base item (1 to 100), no proration: from the next period; the same quantity never reaches the provider |
+| `set_provider_subscription_quantity(id, quantity)` | `POST …/{id}/quantity` | sets the units of the base item (1 to 100,000), no proration: from the next period; the same quantity never reaches the provider |
 | `provider_portal(id, return_url)` | `POST …/{id}/portal` | a page where the customer manages it (the URL signs them in: never store or log it) |
 | `add_item(id, price_ref)` | `POST …/{id}/items` | adds a metered item (idempotent by price) |
 | `report_usage(id, events)` | `POST …/{id}/usage` | bills metered usage; `identifier` makes a repeat count once |
@@ -178,7 +178,7 @@ let intent = client.create_intent(&CreateIntent {
     external_user_ref: parent_id.to_string(),
     provider: Some("stripe".into()),
     provider_plan: Some(price_ref.clone()),
-    quantity: Some(children),            // 1 to 100; None = one unit
+    quantity: Some(children),            // 1 to 100,000; None = one unit
     return_url: Some("https://familiar.aulamas.com/billing".into()),
     ..CreateIntent::default()
 }).await?;

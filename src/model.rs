@@ -41,7 +41,7 @@ pub struct CreateIntent {
     /// requires `provider`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_plan: Option<String>,
-    /// Units of `provider_plan` (1 to 100; a family with three children:
+    /// Units of `provider_plan` (1 to 100,000; a family with three children:
     /// 3). Only with `provider_plan`; `None`: one unit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quantity: Option<u32>,

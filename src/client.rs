@@ -519,7 +519,7 @@ pub trait ProviderSubscriptions: Send + Sync {
         units: u32,
         idempotency_key: &str,
     ) -> Result<ExtraUnitCharge, PaymentsError>;
-    /// Sets how many units of the plan the base item bills (1 to 100),
+    /// Sets how many units of the plan the base item bills (1 to 100,000),
     /// without proration: the provider bills it from the next period. The
     /// quantity it already has changes nothing and never reaches the
     /// provider, so a retry is safe. `409` (a rejection) when it ended.
